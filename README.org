@@ -1,0 +1,265 @@
+#+title: org-wayland-link
+
+Capture selected plain text and its source URL into Org from KDE Plasma on
+Wayland. The helper reads the active application's accessibility data before
+opening an Emacs capture frame. With no selected text, it captures the URL.
+
+There are no browser-name rules, extensions, clipboard operations, simulated
+keystrokes, polling services, or network requests. Firefox, Edge, Brave and
+Vivaldi are intended targets through the same AT-SPI interface. This is an
+initial implementation, not a claim that every browser release has been tested.
+
+* Requirements
+
+- Linux desktop session, initially KDE Plasma on Wayland. XWayland applications
+  use the same accessibility interface when they expose it.
+- Python 3.10 or newer. No pip packages.
+- The system AT-SPI client library (=libatspi.so.0=) and its GLib/GObject
+  dependencies, plus the session's accessibility bus. These are shared desktop
+  components, not a requirement to install the GNOME desktop. Distribution
+  package names include =at-spi2-core= and =libatspi2.0-0=.
+- Emacs 28.1 or newer, Org, =emacsclient=, and a running Emacs server.
+- Optional: =notify-send= for launcher errors when no terminal is open. Errors
+  always go to stderr; deferred capture errors are also reported inside Emacs.
+
+KDE/Qt implements [[https://doc.qt.io/qt-6/linux-requirements.html#accessibility-dependencies][AT-SPI accessibility]]. The library documentation is hosted by
+GNOME because that project maintains the shared protocol and client library.
+
+* AppImage and Flatpak browsers
+
+Run the helper on the *host*, directly from your KDE shortcut. Browser install
+paths, package IDs and sandbox process IDs are not used to locate the source;
+the same capture code reads applications registered on the accessibility bus.
+That works only when the packaged browser exposes its content there.
+
+** AppImage
+
+Point the browser's launcher at the AppImage you actually use. For a
+Chromium-based AppImage that needs accessibility enabled, for example:
+
+#+begin_example
+/home/YOU/Applications/Browser.AppImage --force-renderer-accessibility
+#+end_example
+
+Quit the existing browser process before relaunching. This Chromium flag does
+not apply to Firefox. AppImage [[https://docs.appimage.org/introduction/concepts.html][bundles application dependencies]]; the build
+still needs a working accessibility bridge. If you also run it through a
+sandbox wrapper, that wrapper must permit accessibility communication.
+
+** Flatpak
+
+Find your installed application IDs, then launch the relevant browser:
+
+#+begin_src sh
+flatpak list --app --columns=application,name
+flatpak run --a11y-bus com.brave.Browser --force-renderer-accessibility
+flatpak run --a11y-bus org.mozilla.firefox
+#+end_src
+
+Replace the example ID with your installed browser. Fully quit it first so
+the flags reach the new process. Chromium accessibility flags apply to Edge,
+Brave and Vivaldi builds, not Firefox.
+
+Flatpak's [[https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-run][run reference]] documents accessibility-bus access as enabled by
+default, except with =--sandbox=; =--no-a11y-bus= disables it. The explicit
+=--a11y-bus= above enables that connection for the launch. It does not turn on
+the browser's own accessibility implementation. Package/runtime bugs can
+still prevent registration or page access.
+
+** Check what the host can see
+
+From a host terminal, run:
+
+#+begin_src sh
+/home/YOU/src/org-wayland-link/org_wayland_link.py --list-apps
+#+end_src
+
+This prints registered accessibility application names as JSON, without
+reading window content or contacting Emacs. Names may be shared by several
+browser packages. If your browser is absent, fix its accessibility/packaging
+setup first. If present, test =--json= through a KDE shortcut with the browser
+focused, as described below. Presence alone does not prove page access.
+The helper does not change Flatpak permissions or browser launchers.
+
+* Setup
+
+Add this repository to Emacs's load path and configure two capture templates.
+Replace the checkout and note paths with your Linux paths:
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path (expand-file-name "~/src/org-wayland-link"))
+(require 'org-wayland-link)
+(require 'server)
+(unless (server-running-p) (server-start))
+
+(with-eval-after-load 'org-capture
+  (add-to-list 'org-capture-templates
+               '("u" "Source URL" entry (file "~/org/inbox.org")
+                 "* %?\n%i\n%U\n"))
+  (add-to-list 'org-capture-templates
+               '("s" "Selected text" entry (file "~/org/inbox.org")
+                 "* %?\n%i\n%U\n")))
+#+end_src
+
+The template keys are customizable with =org-wayland-link-url-key= and
+=org-wayland-link-selection-key= for Org Capture. Each invocation opens an
+Emacs frame and asks =[o] Org Capture= or =[r] Org-roam Capture=. The same KDE
+shortcut handles both; there is no extra script or command-line argument.
+Press =C-g= to cancel the choice.
+
+Selected text is placed in an Org example
+block so literal headings and directives remain text. Captures stay open for
+you to edit, save with =C-c C-c=, or abort with =C-c C-k=.
+
+For Org-roam, install/configure Org-roam 2 separately. Choosing =r= opens its
+normal node/title selection and uses your =org-roam-capture-templates=,
+including its template chooser when applicable. The captured text and source
+link are supplied as initial content: include =%i= in the template you choose.
+For example, add this alongside your existing Org-roam templates:
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'org-roam-capture
+  (add-to-list 'org-roam-capture-templates
+               '("w" "Captured source" entry "* %?\n%i\n"
+                 :target (file+head "%<%Y%m%d%H%M%S>-${slug}.org"
+                                    "#+title: ${title}\n")
+                 :unnarrowed t)))
+#+end_src
+
+The helper does not install templates, set =org-roam-directory=, or finalize
+captures. Org-roam is loaded only when chosen; Org Capture works without it.
+Both flows close their owned frame on completion or cancellation.
+
+For file-level nodes, =entry= appends a new heading by default; keep
+=:prepend= unset or nil. The template's =* %?= places the cursor on its title
+line. =%i= inserts the source link first, followed by the selected text. Remove
+any capture hook that calls =goto-char= with =point-max= if you want the cursor
+to stay on the heading.
+
+In KDE System Settings → Keyboard → Shortcuts, add a command shortcut for:
+
+#+begin_example
+/home/YOU/src/org-wayland-link/org_wayland_link.py
+#+end_example
+
+Assign a spare shortcut, then invoke it while the source window is active.
+Do not configure a terminal launcher: its window would become the source.
+The script is executable; alternatively use =/usr/bin/python3= followed by its
+absolute path. Keep =atspi.py= alongside it. Set =EMACSCLIENT= or pass
+=--emacsclient /absolute/path/to/emacsclient= for a nonstandard installation.
+
+* Enable application accessibility
+
+AT-SPI must expose the active window and its content. An application can be
+visible on the desktop yet absent from the accessibility tree.
+
+For Firefox, check its Accessibility developer tools. If accessibility was
+explicitly disabled, restore =accessibility.force_disabled= to =0= in
+=about:config= and restart Firefox.
+
+Chromium enables accessibility on demand. If Edge, Brave or Vivaldi exposes no
+page content, quit the browser completely and start it with:
+
+#+begin_example
+microsoft-edge --force-renderer-accessibility
+brave-browser --force-renderer-accessibility
+vivaldi --force-renderer-accessibility
+#+end_example
+
+Executable names vary by distribution. The flag must reach a new browser
+process; launching a second instance often forwards to the existing process.
+See [[https://www.chromium.org/developers/design-documents/accessibility/][Chromium's accessibility documentation]].
+
+For Qt applications that do not expose accessibility, Qt documents the
+~QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1~ environment setting. Apply it when starting
+that application, or through KDE's session environment configuration and log
+in again. It does not enable accessibility in non-Qt browsers.
+
+* What gets captured
+
+- A readable text selection: plain text plus the document URL, when available.
+- No selection: the document URL alone.
+- An application exposing selected text but no document URL: the text with
+  application/window attribution. A window title cannot supply a missing URL.
+- An inaccessible selection with an available URL: the URL and a diagnostic.
+- Neither a URL nor readable selected text: an error, without opening capture.
+
+The script checks the focused object and its ancestors, then confirms that
+focus, URL and selection still match before sending the snapshot. It reads Chromium's
+=URI= or Firefox's =DocURL= document attribute, rather than guessing from a
+window title or searching browser history. A visible document can supply the
+URL when focus is in browser chrome; its stale text selection is not reused.
+Password fields are excluded. When reconstructing a selection containing
+embedded accessible text, only the selected ranges are used where provided.
+Objects with no readable representation cause an error rather than omitted
+or invented text.
+
+Only =http:=, =https:= and =file:= source URLs are accepted. Rich HTML, OCR,
+closed documents and deep links for applications that expose no document URL
+are outside this implementation. PDF viewers, complex cross-object selections,
+internal browser pages, sandboxed browsers and disabled accessibility can expose
+incomplete data. Selection reconstruction uses Text/Hypertext ranges; providers
+that expose a cross-object selection only through the newer Document endpoint
+API are not covered. Inspect =--json= output when checking complex selections.
+In those cases the helper may report a limitation; it never
+falls back to old clipboard contents. Flatpak/Snap accessibility access depends
+on the browser packaging and session permissions.
+
+* Diagnose and test
+
+To print a snapshot without contacting Emacs, bind a second KDE shortcut to:
+
+#+begin_example
+/home/YOU/src/org-wayland-link/org_wayland_link.py --json > /tmp/org-wayland-link.json
+#+end_example
+
+KDE shortcut commands may need a shell for redirection; use an explicit
+=/bin/sh -c '... --json > /tmp/org-wayland-link.json'= in that case. The file
+contains your selected text and URL; remove it after inspecting it. Running
+=--json= in a terminal captures that terminal, not the previously active browser.
+Use =--url-only= to omit selected text. =--help= lists options.
+
+The fast path queries focused accessible objects, then their parent chain.
+There is no per-browser process launch or HTML converter. Tree traversal is
+limited to 512 visits and a two-second search budget; individual accessibility
+calls have a 300 ms timeout. The budget is checked between calls, so a call
+already in progress can extend it. =--timeout 5= raises the time budget, not the
+node limit. Emacs acknowledgement has a separate five-second timeout, and
+interactive capture runs after acknowledgement so template prompts do not
+hold the launcher open.
+
+Run the Python tests from the checkout:
+
+#+begin_src sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s test -p 'test_*.py' -v
+#+end_src
+
+Run the Emacs tests through your existing server (this does not exit Emacs):
+
+#+begin_src sh
+emacsclient --eval '(progn
+  (load "/absolute/path/to/org-wayland-link/org-wayland-link.el" nil t)
+  (load "/absolute/path/to/org-wayland-link/test/test-org-wayland-link.el" nil t)
+  (ert-run-tests-batch "^org-wayland-link-"))'
+#+end_src
+
+Tests use fake accessibility objects and mock frame/capture operations. The
+implementation was developed on macOS; live KDE/Wayland validation is pending.
+On Linux, check each installed browser with URL-only capture, a Unicode
+selection, multiple paragraphs including a link, an input selection, no
+selection, and disabled accessibility. Also switch to another application
+mid-capture and check that its data is not mistaken for the original source.
+
+* Files
+
+- =org_wayland_link.py=: snapshot, command-line interface, Emacs transport.
+- =atspi.py=: small =ctypes= binding to the system's read-only AT-SPI calls.
+- =org-wayland-link.el=: validation, capture templates and frame lifecycle.
+
+This is a separate source package. The macOS package and its compiled =.elc=
+files are not dependencies. Recompile the Lisp on the destination Emacs if you
+want bytecode; do not copy macOS bytecode as an installation step.
+
+* License
+
+GPL-3.0-or-later, following org-mac-link's capture helpers.
